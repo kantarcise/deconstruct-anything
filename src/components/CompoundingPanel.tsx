@@ -33,7 +33,7 @@ interface CompoundingPanelProps {
 
 const APPLE_SHORTCUT_NAME = 'Add FirstStep';
 const APPLE_SHORTCUT_ICLOUD_URL =
-  'https://www.icloud.com/shortcuts/6fab6e62c1434b9198bc7c31ba540472';
+  'https://www.icloud.com/shortcuts/f04c44dd435b4e4eb115b0e70d829b40';
 
 function isAppleDevice(): boolean {
   if (typeof navigator === 'undefined') return false;
