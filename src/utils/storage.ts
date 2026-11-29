@@ -1,7 +1,7 @@
-import { CampaignDimension, DimensionId } from '../types/campaign';
+import { CampaignDimension, DimensionId, isMultiSelectQuestion } from '../types/campaign';
 
 export interface SavedCampaignState {
-  answers: Record<string, string>;
+  answers: Record<string, string[]>;
   activeIndex: number;
   pledged: boolean;
 }
@@ -14,12 +14,19 @@ function isPlainRecord(val: unknown): val is Record<string, unknown> {
   return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
 }
 
-function sanitizeAnswers(raw: unknown): Record<string, string> {
+function sanitizeAnswers(raw: unknown): Record<string, string[]> {
   if (!isPlainRecord(raw)) return {};
-  const clean: Record<string, string> = {};
+  const clean: Record<string, string[]> = {};
   for (const [k, v] of Object.entries(raw)) {
-    if (typeof k === 'string' && typeof v === 'string' && k.length > 0 && v.length > 0) {
-      clean[k] = v;
+    if (typeof k !== 'string' || k.length === 0) continue;
+    if (typeof v === 'string' && v.length > 0) {
+      // Backwards-compatible upgrade from v0.1.0 single-string answers
+      clean[k] = [v];
+    } else if (Array.isArray(v)) {
+      const items = Array.from(
+        new Set(v.filter((item): item is string => typeof item === 'string' && item.length > 0))
+      );
+      if (items.length > 0) clean[k] = items;
     }
   }
   return clean;
@@ -59,12 +66,14 @@ export function loadCampaignProgress(dimension: CampaignDimension): SavedCampaig
     return { answers: {}, activeIndex: 0, pledged: false };
   }
 
-  // Strictly whitelist valid questionId -> optionId pairs for this dimension
-  const validAnswers: Record<string, string> = {};
+  // Strictly whitelist valid questionId -> optionId[] pairs for this dimension
+  const validAnswers: Record<string, string[]> = {};
   for (const q of dimension.questions) {
-    const chosen = saved.answers[q.id];
-    if (chosen && q.options.some((o) => o.id === chosen)) {
-      validAnswers[q.id] = chosen;
+    const chosenList = saved.answers[q.id];
+    if (!chosenList || chosenList.length === 0) continue;
+    const valid = chosenList.filter((id) => q.options.some((o) => o.id === id));
+    if (valid.length > 0) {
+      validAnswers[q.id] = isMultiSelectQuestion(q) ? valid : valid.slice(0, 1);
     }
   }
 

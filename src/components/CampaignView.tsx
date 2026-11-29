@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  ArrowRight,
   Check,
   ChevronDown,
   ChevronUp,
@@ -12,7 +13,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { CampaignDimension } from '../types/campaign';
+import { CampaignDimension, isMultiSelectQuestion } from '../types/campaign';
 import { synthesizeExpedition } from '../data/dimensions';
 import { CampaignMapScene } from '../three/CampaignMapScene';
 import { CampaignSoundscape } from '../utils/soundscape';
@@ -25,6 +26,8 @@ interface CampaignViewProps {
   onBack: () => void;
 }
 
+const DEFAULT_TIMER_SECONDS = 300;
+
 export const CampaignView: React.FC<CampaignViewProps> = ({
   dimension,
   onBack,
@@ -35,19 +38,81 @@ export const CampaignView: React.FC<CampaignViewProps> = ({
 
   const initial = useMemo(() => loadCampaignProgress(dimension), [dimension]);
   const totalQuestions = dimension.questions.length;
+  const initialAnsweredCount = dimension.questions.filter(
+    (q) => (initial.answers[q.id]?.length ?? 0) > 0
+  ).length;
 
-  const [answers, setAnswers] = useState<Record<string, string>>(initial.answers);
+  const [answers, setAnswers] = useState<Record<string, string[]>>(initial.answers);
   const [activeIndex, setActiveIndex] = useState<number>(
     Math.min(initial.activeIndex, totalQuestions - 1)
   );
+  const [highestUnlocked, setHighestUnlocked] = useState<number>(
+    Math.min(totalQuestions + 1, initialAnsweredCount + 1)
+  );
   const [pledged, setPledged] = useState<boolean>(initial.pledged);
   const [showBlueprint, setShowBlueprint] = useState<boolean>(
-    Object.keys(initial.answers).length >= totalQuestions
+    initialAnsweredCount >= totalQuestions
   );
   const [hudCollapsed, setHudCollapsed] = useState<boolean>(false);
   const [soundOn, setSoundOn] = useState<boolean>(false);
   const [webglUnavailable, setWebglUnavailable] = useState<boolean>(false);
   const [liveStatus, setLiveStatus] = useState<string>('');
+
+  // Draft selections for multi-select questions so toggling checkboxes never prematurely
+  // triggers summit reveal or re-locks territories before the user clicks Continue
+  const activeQuestion = dimension.questions[activeIndex];
+  const isMulti = activeQuestion ? isMultiSelectQuestion(activeQuestion) : false;
+  const [draftSelections, setDraftSelections] = useState<string[]>(
+    activeQuestion ? (initial.answers[activeQuestion.id] ?? []) : []
+  );
+
+  useEffect(() => {
+    if (!activeQuestion) return;
+    setDraftSelections(answers[activeQuestion.id] ?? []);
+  }, [activeQuestion, answers]);
+
+  // Lifted wall-clock 5-minute timer (survives drawer close & tab switching, StrictMode-safe)
+  const [timerSecondsLeft, setTimerSecondsLeft] = useState<number>(DEFAULT_TIMER_SECONDS);
+  const [timerEndMs, setTimerEndMs] = useState<number | null>(null);
+  const timerRunning = timerEndMs !== null;
+
+  useEffect(() => {
+    if (timerEndMs === null) return;
+    const tick = () => {
+      const remaining = Math.max(0, Math.ceil((timerEndMs - Date.now()) / 1000));
+      setTimerSecondsLeft(remaining);
+      if (remaining === 0) {
+        setTimerEndMs(null);
+        setPledged(true);
+      }
+    };
+    tick();
+    const id = window.setInterval(tick, 500);
+    return () => window.clearInterval(id);
+  }, [timerEndMs]);
+
+  const handleToggleTimer = useCallback(() => {
+    if (timerEndMs !== null) {
+      const remaining = Math.max(0, Math.ceil((timerEndMs - Date.now()) / 1000));
+      setTimerSecondsLeft(remaining);
+      setTimerEndMs(null);
+    } else {
+      const base = timerSecondsLeft > 0 ? timerSecondsLeft : DEFAULT_TIMER_SECONDS;
+      setTimerSecondsLeft(base);
+      setTimerEndMs(Date.now() + base * 1000);
+    }
+  }, [timerEndMs, timerSecondsLeft]);
+
+  const handleCompleteDay1 = useCallback(() => {
+    setTimerEndMs(null);
+    setPledged(true);
+  }, []);
+
+  const handleUndoDay1 = useCallback(() => {
+    setTimerEndMs(null);
+    setPledged(false);
+    setTimerSecondsLeft(DEFAULT_TIMER_SECONDS);
+  }, []);
 
   // Optional synthesized Web Audio ambience (muted by default)
   useEffect(() => {
@@ -60,16 +125,20 @@ export const CampaignView: React.FC<CampaignViewProps> = ({
     };
   }, [dimension.id]);
 
-  const answeredCount = Object.keys(answers).length;
+  const answeredCount = dimension.questions.filter(
+    (q) => (answers[q.id]?.length ?? 0) > 0
+  ).length;
   const allCompleted = answeredCount >= totalQuestions;
-  const unlockedCount = Math.min(totalQuestions + 1, answeredCount + 1);
+  const unlockedCount = Math.max(
+    highestUnlocked,
+    Math.min(totalQuestions + 1, answeredCount + 1)
+  );
 
   const blueprint = useMemo(
     () => synthesizeExpedition(dimension, answers),
     [dimension, answers]
   );
 
-  // Persist campaign state safely to localStorage
   useEffect(() => {
     saveCampaignProgress(dimension.id, { answers, activeIndex, pledged });
   }, [dimension.id, answers, activeIndex, pledged]);
@@ -101,40 +170,79 @@ export const CampaignView: React.FC<CampaignViewProps> = ({
     };
   }, [dimension]);
 
-  // Sync progress, Fog of War & marching scout to Three.js scene
   useEffect(() => {
     sceneRef.current?.setProgress(unlockedCount, activeIndex, allCompleted);
   }, [unlockedCount, activeIndex, allCompleted]);
 
-  const activeQuestion = dimension.questions[activeIndex];
+  const activeSelectedIds = isMulti
+    ? draftSelections
+    : activeQuestion
+    ? (answers[activeQuestion.id] ?? [])
+    : [];
   const { theme } = dimension;
 
-  const handleSelectOption = (questionId: string, optionId: string) => {
-    const wasComplete = answeredCount >= totalQuestions;
-    const nextAnswers = { ...answers, [questionId]: optionId };
+  const commitAndAdvance = (nextAnswers: Record<string, string[]>, wasAlreadyComplete: boolean) => {
     setAnswers(nextAnswers);
-
-    const nextAnsweredCount = Object.keys(nextAnswers).length;
+    const nextAnsweredCount = dimension.questions.filter(
+      (q) => (nextAnswers[q.id]?.length ?? 0) > 0
+    ).length;
+    setHighestUnlocked((prev) =>
+      Math.max(prev, Math.min(totalQuestions + 1, nextAnsweredCount + 1))
+    );
     const nowComplete = nextAnsweredCount >= totalQuestions;
 
-    if (!wasComplete && nowComplete) {
+    if (!wasAlreadyComplete && nowComplete) {
       setShowBlueprint(true);
       soundRef.current?.playUnlockChime(true);
       setLiveStatus(`Fog of war cleared. ${dimension.summitName} blueprint unlocked.`);
     } else if (!nowComplete) {
       soundRef.current?.playUnlockChime(false);
-      // Advance to the next unanswered frontier territory
-      const nextUnanswered = dimension.questions.findIndex((q) => !nextAnswers[q.id]);
+      // Advance forward to the next unanswered territory (or next index if editing)
+      const nextAfterCurrent = dimension.questions.findIndex(
+        (q, i) => i > activeIndex && (nextAnswers[q.id]?.length ?? 0) === 0
+      );
+      const firstUnanswered = dimension.questions.findIndex(
+        (q) => (nextAnswers[q.id]?.length ?? 0) === 0
+      );
       const nextIdx =
-        nextUnanswered !== -1 ? nextUnanswered : Math.min(activeIndex + 1, totalQuestions - 1);
+        nextAfterCurrent !== -1
+          ? nextAfterCurrent
+          : firstUnanswered !== -1
+          ? firstUnanswered
+          : Math.min(activeIndex + 1, totalQuestions - 1);
       setActiveIndex(nextIdx);
       const nextTerr = dimension.questions[nextIdx]?.territoryName;
       if (nextTerr) {
-        setLiveStatus(`Unlocked ${nextTerr}. Fog cleared ${Math.round((nextAnsweredCount / totalQuestions) * 100)}%.`);
+        setLiveStatus(
+          `Unlocked ${nextTerr}. Fog cleared ${Math.round((nextAnsweredCount / totalQuestions) * 100)}%.`
+        );
       }
+    } else if (activeIndex < totalQuestions - 1) {
+      const nextIdx = activeIndex + 1;
+      setActiveIndex(nextIdx);
+      setLiveStatus(`Updated ${activeQuestion?.territoryName}. Moved to ${dimension.questions[nextIdx]?.territoryName}.`);
     } else {
-      setLiveStatus(`Updated answer for ${activeQuestion?.territoryName}.`);
+      setShowBlueprint(true);
+      setLiveStatus(`Updated ${activeQuestion?.territoryName}. Blueprint ready.`);
     }
+  };
+
+  const handleSelectOption = (questionId: string, optionId: string) => {
+    if (isMulti) {
+      setDraftSelections((prev) =>
+        prev.includes(optionId) ? prev.filter((id) => id !== optionId) : [...prev, optionId]
+      );
+      return;
+    }
+
+    const nextAnswers = { ...answers, [questionId]: [optionId] };
+    commitAndAdvance(nextAnswers, allCompleted);
+  };
+
+  const handleContinueMulti = () => {
+    if (!activeQuestion || draftSelections.length === 0) return;
+    const nextAnswers = { ...answers, [activeQuestion.id]: draftSelections };
+    commitAndAdvance(nextAnswers, allCompleted);
   };
 
   const handleAdjustAnswers = () => {
@@ -145,7 +253,11 @@ export const CampaignView: React.FC<CampaignViewProps> = ({
 
   const handleReset = () => {
     setAnswers({});
+    setDraftSelections([]);
+    setHighestUnlocked(1);
     setPledged(false);
+    setTimerEndMs(null);
+    setTimerSecondsLeft(DEFAULT_TIMER_SECONDS);
     setActiveIndex(0);
     setShowBlueprint(false);
     setHudCollapsed(false);
@@ -187,7 +299,6 @@ export const CampaignView: React.FC<CampaignViewProps> = ({
         } as React.CSSProperties
       }
     >
-      {/* Screen-reader live status updates */}
       <div className="sr-only" aria-live="polite">
         {liveStatus}
       </div>
@@ -318,7 +429,7 @@ export const CampaignView: React.FC<CampaignViewProps> = ({
           {/* Compact mobile horizontal territory stepper */}
           <div className="mobile-territory-bar" role="tablist" aria-label="Territories">
             {dimension.questions.map((q, idx) => {
-              const isCompleted = Boolean(answers[q.id]);
+              const isCompleted = (answers[q.id]?.length ?? 0) > 0;
               const isLocked = idx >= unlockedCount;
               const isActive = idx === activeIndex;
               return (
@@ -399,30 +510,72 @@ export const CampaignView: React.FC<CampaignViewProps> = ({
               </p>
 
               <div
-                role="radiogroup"
+                role={isMulti ? 'group' : 'radiogroup'}
                 aria-label={activeQuestion.question}
                 style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
               >
+                {isMulti && (
+                  <div
+                    style={{
+                      fontSize: 11,
+                      color: theme.accentSecondary,
+                      letterSpacing: '0.06em',
+                      marginBottom: 2,
+                      fontWeight: 600,
+                    }}
+                  >
+                    Select one or more that fit you
+                  </div>
+                )}
+
                 {activeQuestion.options.map((opt) => {
-                  const isSelected = answers[activeQuestion.id] === opt.id;
+                  const isSelected = activeSelectedIds.includes(opt.id);
                   return (
                     <button
                       key={opt.id}
                       type="button"
-                      role="radio"
+                      role={isMulti ? 'checkbox' : 'radio'}
                       aria-checked={isSelected}
                       className={`option-btn ${isSelected ? 'selected' : ''}`}
                       onClick={() => handleSelectOption(activeQuestion.id, opt.id)}
                     >
-                      <span
+                      <div
                         style={{
-                          fontSize: '0.9rem',
-                          fontWeight: 600,
-                          color: '#fbf8f1',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
                         }}
                       >
-                        {opt.label}
-                      </span>
+                        <span
+                          style={{
+                            fontSize: '0.9rem',
+                            fontWeight: 600,
+                            color: '#fbf8f1',
+                          }}
+                        >
+                          {opt.label}
+                        </span>
+                        {isMulti && (
+                          <span
+                            aria-hidden="true"
+                            style={{
+                              width: 18,
+                              height: 18,
+                              borderRadius: 5,
+                              border: `1.5px solid ${isSelected ? theme.accent : 'rgba(255,255,255,0.28)'}`,
+                              background: isSelected ? theme.accent : 'transparent',
+                              color: '#090d14',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              flexShrink: 0,
+                            }}
+                          >
+                            {isSelected && <Check size={12} strokeWidth={3} />}
+                          </span>
+                        )}
+                      </div>
                       <span
                         style={{
                           fontSize: '0.77rem',
@@ -435,6 +588,38 @@ export const CampaignView: React.FC<CampaignViewProps> = ({
                     </button>
                   );
                 })}
+
+                {isMulti && (
+                  <button
+                    type="button"
+                    disabled={activeSelectedIds.length === 0}
+                    onClick={handleContinueMulti}
+                    style={{
+                      marginTop: 6,
+                      width: '100%',
+                      padding: '11px 14px',
+                      borderRadius: 11,
+                      background:
+                        activeSelectedIds.length > 0 ? theme.accent : 'rgba(255,255,255,0.08)',
+                      color: activeSelectedIds.length > 0 ? '#090d14' : 'rgba(255,255,255,0.42)',
+                      fontWeight: 700,
+                      fontSize: '0.86rem',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 7,
+                      cursor: activeSelectedIds.length > 0 ? 'pointer' : 'not-allowed',
+                      transition: 'all 0.2s ease',
+                    }}
+                  >
+                    <span>
+                      {activeIndex === totalQuestions - 1
+                        ? 'Reveal Expedition Blueprint'
+                        : 'Continue to Next Territory'}
+                    </span>
+                    <ArrowRight size={15} />
+                  </button>
+                )}
               </div>
             </>
           )}
@@ -445,7 +630,7 @@ export const CampaignView: React.FC<CampaignViewProps> = ({
       {!showBlueprint && (
         <nav className="territory-strip no-print" aria-label="Campaign territories">
           {dimension.questions.map((q, idx) => {
-            const isCompleted = Boolean(answers[q.id]);
+            const isCompleted = (answers[q.id]?.length ?? 0) > 0;
             const isLocked = idx >= unlockedCount;
             const isActive = idx === activeIndex;
             return (
@@ -537,7 +722,11 @@ export const CampaignView: React.FC<CampaignViewProps> = ({
         <CompoundingPanel
           blueprint={blueprint}
           pledged={pledged}
-          onTogglePledge={() => setPledged((v) => !v)}
+          timerSecondsLeft={timerSecondsLeft}
+          timerRunning={timerRunning}
+          onToggleTimer={handleToggleTimer}
+          onCompleteDay1={handleCompleteDay1}
+          onUndoDay1={handleUndoDay1}
           onClose={() => setShowBlueprint(false)}
           onAdjustAnswers={handleAdjustAnswers}
           onResetProgress={handleReset}
