@@ -1,0 +1,16 @@
+{
+  "name": "BraveMap — Deconstruct Meaningful Life Tasks",
+  "short_name": "BraveMap",
+  "description": "Decompose meaningful life goals across 8 dimensions into small daily steps that compound faster than expected.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#07090f",
+  "theme_color": "#07090f",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
