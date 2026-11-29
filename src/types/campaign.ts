@@ -121,10 +121,12 @@ export interface CompoundingPoint {
 export interface ExpeditionBlueprint {
   dimension: CampaignDimension;
   rightNowAction: string;
+  secondaryActions: string[];
   rightNowDuration: string;
   singleDayHabit: string;
   dailyMinutes: number;
   courageInsight: string;
+  extraCourageInsights: string[];
   expectedMonths: number;
   acceleratedMonths: number;
   monthsSaved: number;
@@ -135,4 +137,12 @@ export interface ExpeditionBlueprint {
     detail: string;
   }[];
   curveData: CompoundingPoint[];
+}
+
+export function isMultiSelectQuestion(q: QuestionNode): boolean {
+  return (
+    q.role === 'current-state' ||
+    q.role === 'core-friction' ||
+    q.role === 'leverage-anchor'
+  );
 }

@@ -27,30 +27,53 @@ function formatHorizonMark(months: number): string {
 
 export function synthesizeExpedition(
   dimension: CampaignDimension,
-  answers: Record<string, string>
+  answers: Record<string, string[]>
 ): ExpeditionBlueprint {
   let dailyMinutes = 20;
   let expectedMonths = 12;
   let compoundingProduct = 1.0;
-  let rightNowAction =
-    'Take one small, concrete 10-minute step today before overthinking it.';
+  const microActions: string[] = [];
   let singleDayHabit =
     '20 minutes of protected daily focus dedicated to this life task.';
-  let courageInsight =
-    'Courage is not the absence of fear—it is shrinking the next step until you can take it today.';
+  const courageInsights: string[] = [];
 
   for (const q of dimension.questions) {
-    const selectedId = answers[q.id];
-    const opt = q.options.find((o) => o.id === selectedId) ?? q.options[0];
-    if (!opt) continue;
+    const selectedIds = answers[q.id] ?? [];
+    const selectedOpts =
+      selectedIds.length > 0
+        ? q.options.filter((o) => selectedIds.includes(o.id))
+        : q.options[0]
+        ? [q.options[0]]
+        : [];
+    if (selectedOpts.length === 0) continue;
 
-    if (opt.dailyMinutes) dailyMinutes = opt.dailyMinutes;
-    if (opt.expectedMonths) expectedMonths = opt.expectedMonths;
-    if (opt.compoundingFactor) compoundingProduct *= opt.compoundingFactor;
-    if (opt.microActionSeed) rightNowAction = opt.microActionSeed;
-    if (opt.dailyAnchorSeed) singleDayHabit = opt.dailyAnchorSeed;
-    if (opt.courageReframe) courageInsight = opt.courageReframe;
+    // Average compounding factor across multi-selected options with a tiny synergy bonus
+    const factors = selectedOpts
+      .map((o) => o.compoundingFactor)
+      .filter((f): f is number => typeof f === 'number');
+    if (factors.length > 0) {
+      const avg = factors.reduce((a, b) => a + b, 0) / factors.length;
+      const synergy = factors.length > 1 ? 1.04 : 1.0;
+      compoundingProduct *= avg * synergy;
+    }
+
+    for (const opt of selectedOpts) {
+      if (opt.dailyMinutes) dailyMinutes = opt.dailyMinutes;
+      if (opt.expectedMonths) expectedMonths = opt.expectedMonths;
+      if (opt.microActionSeed) microActions.push(opt.microActionSeed);
+      if (opt.dailyAnchorSeed) singleDayHabit = opt.dailyAnchorSeed;
+      if (opt.courageReframe) courageInsights.push(opt.courageReframe);
+    }
   }
+
+  const rightNowAction =
+    microActions[0] ??
+    'Take one small, concrete 10-minute step today before overthinking it.';
+  const secondaryActions = microActions.slice(1);
+  const courageInsight =
+    courageInsights[0] ??
+    'Courage is not the absence of fear—it is shrinking the next step until you can take it today.';
+  const extraCourageInsights = courageInsights.slice(1);
 
   // Daily consistency + leverage factor compresses expected timeline significantly
   const timeBoost = Math.min(1.45, 0.88 + dailyMinutes / 65);
@@ -150,10 +173,12 @@ export function synthesizeExpedition(
   return {
     dimension,
     rightNowAction,
+    secondaryActions,
     rightNowDuration: dailyMinutes <= 15 ? '5–10 min' : '10–15 min',
     singleDayHabit,
     dailyMinutes,
     courageInsight,
+    extraCourageInsights,
     expectedMonths,
     acceleratedMonths,
     monthsSaved,

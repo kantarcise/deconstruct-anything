@@ -1,12 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import {
+  BellRing,
   CalendarPlus,
   Check,
   CheckCircle2,
   Clock,
   Copy,
   Flame,
+  Pause,
   PencilLine,
+  Play,
   RotateCcw,
   Sparkles,
   TrendingUp,
@@ -26,17 +29,21 @@ interface CompoundingPanelProps {
 
 function buildMarkdownSummary(bp: ExpeditionBlueprint): string {
   const lines = [
-    `# BraveMap Blueprint — ${bp.dimension.title}`,
+    `# FirstStep Blueprint — ${bp.dimension.title}`,
     `**Summit:** ${bp.dimension.summitName} (${bp.dimension.theme.mapName})`,
     '',
     `## Do This Right Now (${bp.rightNowDuration})`,
     bp.rightNowAction,
+    ...(bp.secondaryActions.length > 0
+      ? ['', '### Bonus Micro-Step', ...bp.secondaryActions.map((a) => `- ${a}`)]
+      : []),
     '',
     `## Daily Anchor (${bp.dailyMinutes} min / day)`,
     bp.singleDayHabit,
     '',
     `## Bravery Reframe`,
     `> ${bp.courageInsight}`,
+    ...bp.extraCourageInsights.map((c) => `> ${c}`),
     '',
     `## Compounding Horizon`,
     `- Expected unstructured timeline: ${bp.expectedMonths} months`,
@@ -48,38 +55,92 @@ function buildMarkdownSummary(bp: ExpeditionBlueprint): string {
   return lines.join('\n');
 }
 
-function downloadDailyHabitIcs(bp: ExpeditionBlueprint) {
-  const now = new Date();
+function escIcs(s: string): string {
+  return s.replace(/[\r\n]+/g, ' ').replace(/[,;]/g, '\\$&');
+}
+
+function fmtIcsDate(d: Date): string {
   const pad = (n: number) => String(n).padStart(2, '0');
-  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9, 0, 0);
-  const end = new Date(start.getTime() + bp.dailyMinutes * 60000);
-  const fmt = (d: Date) =>
-    `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}T${pad(d.getHours())}${pad(d.getMinutes())}00`;
+  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}T${pad(d.getHours())}${pad(d.getMinutes())}00`;
+}
 
-  const esc = (s: string) => s.replace(/[\r\n]+/g, ' ').replace(/[,;]/g, '\\$&');
-  const ics = [
-    'BEGIN:VCALENDAR',
-    'VERSION:2.0',
-    'PRODID:-//BraveMap//Daily Anchor//EN',
-    'BEGIN:VEVENT',
-    `DTSTART:${fmt(start)}`,
-    `DTEND:${fmt(end)}`,
-    'RRULE:FREQ=DAILY;COUNT=30',
-    `SUMMARY:BraveMap: ${esc(bp.dimension.title)} (${bp.dailyMinutes}m)`,
-    `DESCRIPTION:${esc(bp.singleDayHabit)} — First step: ${esc(bp.rightNowAction)}`,
-    'END:VEVENT',
-    'END:VCALENDAR',
-  ].join('\r\n');
-
-  const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
+function triggerFileDownload(content: string, filename: string, mime: string) {
+  const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `bravemap-${bp.dimension.id}.ics`;
+  a.download = filename;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** Downloads an RFC 5545 VTODO .ics containing BOTH today's 5-min quick action and the recurring daily habit (for Apple Reminders on macOS & standard todo apps). */
+function downloadAppleRemindersIcs(bp: ExpeditionBlueprint) {
+  const now = new Date();
+  const dueToday = new Date(now.getTime() + 60 * 60000);
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9, 0, 0);
+  const stamp = fmtIcsDate(now);
+
+  const ics = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//FirstStep//Apple Reminders Bridge//EN',
+    'BEGIN:VTODO',
+    `UID:firststep-now-${bp.dimension.id}-${now.getTime()}@firststep.kantarcise.com`,
+    `DTSTAMP:${stamp}`,
+    `DUE:${fmtIcsDate(dueToday)}`,
+    `SUMMARY:FirstStep (${bp.rightNowDuration}): ${escIcs(bp.dimension.title)}`,
+    `DESCRIPTION:${escIcs(bp.rightNowAction)}`,
+    'PRIORITY:1',
+    'STATUS:NEEDS-ACTION',
+    'END:VTODO',
+    'BEGIN:VTODO',
+    `UID:firststep-daily-${bp.dimension.id}-${now.getTime()}@firststep.kantarcise.com`,
+    `DTSTAMP:${stamp}`,
+    `DTSTART:${fmtIcsDate(tomorrow)}`,
+    `DUE:${fmtIcsDate(tomorrow)}`,
+    'RRULE:FREQ=DAILY;COUNT=30',
+    `SUMMARY:Daily Anchor (${bp.dailyMinutes}m): ${escIcs(bp.dimension.title)}`,
+    `DESCRIPTION:${escIcs(bp.singleDayHabit)}`,
+    'PRIORITY:5',
+    'STATUS:NEEDS-ACTION',
+    'END:VTODO',
+    'END:VCALENDAR',
+  ].join('\r\n');
+
+  triggerFileDownload(
+    ics,
+    `firststep-reminders-${bp.dimension.id}.ics`,
+    'text/calendar;charset=utf-8'
+  );
+}
+
+function downloadDailyHabitCalendarIcs(bp: ExpeditionBlueprint) {
+  const now = new Date();
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9, 0, 0);
+  const end = new Date(start.getTime() + bp.dailyMinutes * 60000);
+
+  const ics = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//FirstStep//Daily Anchor//EN',
+    'BEGIN:VEVENT',
+    `DTSTART:${fmtIcsDate(start)}`,
+    `DTEND:${fmtIcsDate(end)}`,
+    'RRULE:FREQ=DAILY;COUNT=30',
+    `SUMMARY:FirstStep: ${escIcs(bp.dimension.title)} (${bp.dailyMinutes}m)`,
+    `DESCRIPTION:${escIcs(bp.singleDayHabit)} — First step: ${escIcs(bp.rightNowAction)}`,
+    'END:VEVENT',
+    'END:VCALENDAR',
+  ].join('\r\n');
+
+  triggerFileDownload(
+    ics,
+    `firststep-calendar-${bp.dimension.id}.ics`,
+    'text/calendar;charset=utf-8'
+  );
 }
 
 export const CompoundingPanel: React.FC<CompoundingPanelProps> = ({
@@ -94,6 +155,11 @@ export const CompoundingPanel: React.FC<CompoundingPanelProps> = ({
   const { dimension } = blueprint;
   const { theme } = dimension;
   const [copied, setCopied] = useState(false);
+  const [remindersCopied, setRemindersCopied] = useState(false);
+
+  // Built-in 5-minute live brave timer so the user never wonders "where do I go from here?"
+  const [secondsLeft, setSecondsLeft] = useState(300);
+  const [timerRunning, setTimerRunning] = useState(false);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -105,7 +171,25 @@ export const CompoundingPanel: React.FC<CompoundingPanelProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
-  const handleCopy = async () => {
+  useEffect(() => {
+    if (!timerRunning) return;
+    const id = window.setInterval(() => {
+      setSecondsLeft((prev) => {
+        if (prev <= 1) {
+          setTimerRunning(false);
+          if (!pledged) onTogglePledge();
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [timerRunning, pledged, onTogglePledge]);
+
+  const mins = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
+  const secs = String(secondsLeft % 60).padStart(2, '0');
+
+  const handleCopyMarkdown = async () => {
     try {
       await navigator.clipboard.writeText(buildMarkdownSummary(blueprint));
       setCopied(true);
@@ -113,6 +197,24 @@ export const CompoundingPanel: React.FC<CompoundingPanelProps> = ({
     } catch {
       // Clipboard blocked
     }
+  };
+
+  const handleCopyAndOpenReminders = async () => {
+    const text = [
+      `First Step Today (${blueprint.rightNowDuration}): ${blueprint.rightNowAction}`,
+      `Daily Anchor (${blueprint.dailyMinutes}m/day): ${blueprint.singleDayHabit}`,
+    ].join('\n');
+
+    try {
+      await navigator.clipboard.writeText(text);
+      setRemindersCopied(true);
+      window.setTimeout(() => setRemindersCopied(false), 2800);
+    } catch {
+      // Clipboard blocked
+    }
+
+    // Attempt to open Apple Reminders directly on macOS / iOS
+    window.location.href = 'x-apple-reminderkit://';
   };
 
   // SVG Compounding Chart geometry
@@ -205,13 +307,13 @@ export const CompoundingPanel: React.FC<CompoundingPanelProps> = ({
         </button>
       </div>
 
-      {/* RIGHT NOW BRAVE MICRO-STEP */}
+      {/* STEP 1: GUIDED 5-MINUTE RIGHT-NOW ACTION + LIVE TIMER */}
       <div
         style={{
           padding: 16,
           borderRadius: 14,
           background: `linear-gradient(135deg, ${theme.accent}22, rgba(255,255,255,0.04))`,
-          border: `1px solid ${theme.accent}66`,
+          border: `1px solid ${pledged ? '#10b98188' : `${theme.accent}66`}`,
           marginBottom: 14,
         }}
       >
@@ -232,48 +334,210 @@ export const CompoundingPanel: React.FC<CompoundingPanelProps> = ({
               letterSpacing: '0.12em',
               textTransform: 'uppercase',
               fontWeight: 700,
-              color: theme.accentSecondary,
+              color: pledged ? '#34d399' : theme.accentSecondary,
             }}
           >
-            <Flame size={14} /> DO THIS RIGHT NOW ({blueprint.rightNowDuration})
+            <Flame size={14} />{' '}
+            {pledged ? 'DAY 1 COMPLETE · MOMENTUM STARTED' : `DO THIS RIGHT NOW (${blueprint.rightNowDuration})`}
           </span>
+
+          {!pledged && (
+            <span
+              style={{
+                fontVariantNumeric: 'tabular-nums',
+                fontSize: '0.84rem',
+                fontWeight: 700,
+                color: timerRunning ? theme.accent : 'rgba(255,255,255,0.75)',
+              }}
+            >
+              {mins}:{secs}
+            </span>
+          )}
         </div>
+
         <p
           style={{
             fontSize: '0.96rem',
             lineHeight: 1.5,
             color: '#fffdf8',
             fontWeight: 500,
-            marginBottom: 12,
+            marginBottom: blueprint.secondaryActions.length > 0 ? 8 : 12,
           }}
         >
           {blueprint.rightNowAction}
         </p>
 
-        <button
-          type="button"
-          aria-pressed={pledged}
-          onClick={onTogglePledge}
+        {blueprint.secondaryActions.length > 0 && (
+          <p
+            style={{
+              fontSize: '0.8rem',
+              lineHeight: 1.45,
+              color: 'rgba(235, 230, 220, 0.78)',
+              marginBottom: 12,
+              paddingLeft: 10,
+              borderLeft: `2px solid ${theme.accent}66`,
+            }}
+          >
+            <strong>Optional next:</strong> {blueprint.secondaryActions[0]}
+          </p>
+        )}
+
+        {!pledged ? (
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              onClick={() => setTimerRunning((r) => !r)}
+              style={{
+                flex: 1,
+                padding: '10px 12px',
+                borderRadius: 10,
+                background: theme.accent,
+                color: '#090d14',
+                fontWeight: 700,
+                fontSize: '0.83rem',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 7,
+              }}
+            >
+              {timerRunning ? <Pause size={15} /> : <Play size={15} />}
+              {timerRunning
+                ? `Pause (${mins}:${secs})`
+                : secondsLeft < 300
+                ? `Resume (${mins}:${secs})`
+                : 'Start 5:00 Timer'}
+            </button>
+
+            <button
+              type="button"
+              aria-pressed={pledged}
+              onClick={() => {
+                setTimerRunning(false);
+                onTogglePledge();
+              }}
+              style={{
+                padding: '10px 13px',
+                borderRadius: 10,
+                background: 'rgba(255,255,255,0.1)',
+                border: '1px solid rgba(255,255,255,0.2)',
+                color: '#fbf8f1',
+                fontWeight: 600,
+                fontSize: '0.82rem',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+              }}
+            >
+              <CheckCircle2 size={15} /> I Did It
+            </button>
+          </div>
+        ) : (
+          <div
+            style={{
+              padding: '11px 12px',
+              borderRadius: 10,
+              background: 'rgba(16, 185, 129, 0.14)',
+              border: '1px solid rgba(16, 185, 129, 0.4)',
+              fontSize: '0.82rem',
+              lineHeight: 1.5,
+              color: '#ecfdf5',
+            }}
+          >
+            <div style={{ fontWeight: 700, marginBottom: 4 }}>
+              Where to go from here:
+            </div>
+            <div>
+              1. Send tomorrow’s {blueprint.dailyMinutes}-min anchor to <strong>Apple Reminders</strong> or <strong>Calendar</strong> below.
+            </div>
+            <div>2. Stop here for today—don’t burn out on Day 1.</div>
+            <button
+              type="button"
+              onClick={onTogglePledge}
+              style={{
+                marginTop: 7,
+                fontSize: '0.75rem',
+                color: 'rgba(236, 253, 245, 0.75)',
+                textDecoration: 'underline',
+              }}
+            >
+              Undo Day 1 check-off
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* APPLE REMINDERS & CALENDAR BRIDGE */}
+      <div
+        className="no-print"
+        style={{
+          padding: 13,
+          borderRadius: 12,
+          background: 'rgba(255,255,255,0.045)',
+          border: '1px solid rgba(255,255,255,0.11)',
+          marginBottom: 14,
+        }}
+      >
+        <div
           style={{
-            width: '100%',
-            padding: '10px 14px',
-            borderRadius: 10,
-            background: pledged ? '#10b981' : theme.accent,
-            color: '#090d14',
-            fontWeight: 700,
-            fontSize: '0.84rem',
             display: 'flex',
             alignItems: 'center',
-            justifyContent: 'center',
-            gap: 8,
-            transition: 'all 0.2s ease',
+            gap: 6,
+            fontSize: 11,
+            letterSpacing: '0.1em',
+            textTransform: 'uppercase',
+            color: theme.accentSecondary,
+            fontWeight: 700,
+            marginBottom: 8,
           }}
         >
-          <CheckCircle2 size={16} />
-          {pledged
-            ? 'Brave First Step Committed — Saved'
-            : 'Commit to Taking This Step Today'}
-        </button>
+          <BellRing size={13} /> SEND QUICK ACTION + DAILY TODO TO YOUR TASKS
+        </div>
+
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            onClick={() => downloadAppleRemindersIcs(blueprint)}
+            style={{
+              flex: '1 1 170px',
+              padding: '9px 10px',
+              borderRadius: 9,
+              background: `${theme.accent}24`,
+              border: `1px solid ${theme.accent}66`,
+              color: '#fff',
+              fontSize: '0.79rem',
+              fontWeight: 600,
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 6,
+            }}
+          >
+            <BellRing size={14} /> Apple Reminders (.ics)
+          </button>
+
+          <button
+            type="button"
+            onClick={handleCopyAndOpenReminders}
+            style={{
+              flex: '1 1 170px',
+              padding: '9px 10px',
+              borderRadius: 9,
+              background: 'rgba(255,255,255,0.08)',
+              border: '1px solid rgba(255,255,255,0.16)',
+              color: '#fbf8f1',
+              fontSize: '0.79rem',
+              fontWeight: 600,
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 6,
+            }}
+          >
+            {remindersCopied ? <Check size={14} color="#34d399" /> : <Copy size={14} />}
+            {remindersCopied ? 'Copied · Opening Reminders' : 'Copy & Open Reminders'}
+          </button>
+        </div>
       </div>
 
       {/* SINGLE DAY HABIT & COURAGE REFRAME */}
@@ -346,6 +610,20 @@ export const CompoundingPanel: React.FC<CompoundingPanelProps> = ({
           >
             “{blueprint.courageInsight}”
           </p>
+          {blueprint.extraCourageInsights.map((extra, idx) => (
+            <p
+              key={idx}
+              style={{
+                marginTop: 6,
+                fontSize: '0.81rem',
+                lineHeight: 1.45,
+                color: 'rgba(240, 236, 228, 0.76)',
+                fontStyle: 'italic',
+              }}
+            >
+              “{extra}”
+            </p>
+          ))}
         </div>
       </div>
 
@@ -579,11 +857,11 @@ export const CompoundingPanel: React.FC<CompoundingPanelProps> = ({
         </div>
       </div>
 
-      {/* Export / Share Actions */}
+      {/* Secondary Export Actions */}
       <div className="no-print" style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
         <button
           type="button"
-          onClick={handleCopy}
+          onClick={handleCopyMarkdown}
           style={{
             flex: 1,
             padding: '9px 10px',
@@ -599,11 +877,11 @@ export const CompoundingPanel: React.FC<CompoundingPanelProps> = ({
           }}
         >
           {copied ? <Check size={14} color="#34d399" /> : <Copy size={14} />}
-          {copied ? 'Copied Markdown' : 'Copy Blueprint'}
+          {copied ? 'Copied Markdown' : 'Copy Markdown'}
         </button>
         <button
           type="button"
-          onClick={() => downloadDailyHabitIcs(blueprint)}
+          onClick={() => downloadDailyHabitCalendarIcs(blueprint)}
           style={{
             flex: 1,
             padding: '9px 10px',
@@ -618,7 +896,7 @@ export const CompoundingPanel: React.FC<CompoundingPanelProps> = ({
             gap: 6,
           }}
         >
-          <CalendarPlus size={14} /> Add Daily Habit (.ics)
+          <CalendarPlus size={14} /> Calendar (.ics)
         </button>
       </div>
 

@@ -68,12 +68,6 @@ export const SmokeHomepage: React.FC<SmokeHomepageProps> = ({
           What do you want to achieve?
         </h1>
 
-        <p className="hero-sub animate-fade-up">
-          Bravery starts when a daunting life goal is broken into steps small enough to take today.
-          Choose a territory below to unveil its 3D campaign map, clear the fog of war, and see how
-          a single day’s action compounds.
-        </p>
-
         <section
           className="dimension-grid"
           aria-label="8 Dimensions of Meaning"
@@ -131,6 +125,10 @@ export const SmokeHomepage: React.FC<SmokeHomepageProps> = ({
             );
           })}
         </section>
+
+        <p className="hero-footer-note animate-fade-up">
+          Big goals shrink when broken into a first step small enough to take today.
+        </p>
       </main>
     </div>
   );

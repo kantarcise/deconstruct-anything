@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  ArrowRight,
   Check,
   ChevronDown,
   ChevronUp,
@@ -12,7 +13,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { CampaignDimension } from '../types/campaign';
+import { CampaignDimension, isMultiSelectQuestion } from '../types/campaign';
 import { synthesizeExpedition } from '../data/dimensions';
 import { CampaignMapScene } from '../three/CampaignMapScene';
 import { CampaignSoundscape } from '../utils/soundscape';
@@ -36,7 +37,7 @@ export const CampaignView: React.FC<CampaignViewProps> = ({
   const initial = useMemo(() => loadCampaignProgress(dimension), [dimension]);
   const totalQuestions = dimension.questions.length;
 
-  const [answers, setAnswers] = useState<Record<string, string>>(initial.answers);
+  const [answers, setAnswers] = useState<Record<string, string[]>>(initial.answers);
   const [activeIndex, setActiveIndex] = useState<number>(
     Math.min(initial.activeIndex, totalQuestions - 1)
   );
@@ -60,7 +61,9 @@ export const CampaignView: React.FC<CampaignViewProps> = ({
     };
   }, [dimension.id]);
 
-  const answeredCount = Object.keys(answers).length;
+  const answeredCount = dimension.questions.filter(
+    (q) => (answers[q.id]?.length ?? 0) > 0
+  ).length;
   const allCompleted = answeredCount >= totalQuestions;
   const unlockedCount = Math.min(totalQuestions + 1, answeredCount + 1);
 
@@ -107,14 +110,14 @@ export const CampaignView: React.FC<CampaignViewProps> = ({
   }, [unlockedCount, activeIndex, allCompleted]);
 
   const activeQuestion = dimension.questions[activeIndex];
+  const isMulti = activeQuestion ? isMultiSelectQuestion(activeQuestion) : false;
+  const activeSelectedIds = activeQuestion ? (answers[activeQuestion.id] ?? []) : [];
   const { theme } = dimension;
 
-  const handleSelectOption = (questionId: string, optionId: string) => {
-    const wasComplete = answeredCount >= totalQuestions;
-    const nextAnswers = { ...answers, [questionId]: optionId };
-    setAnswers(nextAnswers);
-
-    const nextAnsweredCount = Object.keys(nextAnswers).length;
+  const advanceFromCurrent = (nextAnswers: Record<string, string[]>, wasComplete: boolean) => {
+    const nextAnsweredCount = dimension.questions.filter(
+      (q) => (nextAnswers[q.id]?.length ?? 0) > 0
+    ).length;
     const nowComplete = nextAnsweredCount >= totalQuestions;
 
     if (!wasComplete && nowComplete) {
@@ -123,18 +126,55 @@ export const CampaignView: React.FC<CampaignViewProps> = ({
       setLiveStatus(`Fog of war cleared. ${dimension.summitName} blueprint unlocked.`);
     } else if (!nowComplete) {
       soundRef.current?.playUnlockChime(false);
-      // Advance to the next unanswered frontier territory
-      const nextUnanswered = dimension.questions.findIndex((q) => !nextAnswers[q.id]);
+      const nextUnanswered = dimension.questions.findIndex(
+        (q) => (nextAnswers[q.id]?.length ?? 0) === 0
+      );
       const nextIdx =
         nextUnanswered !== -1 ? nextUnanswered : Math.min(activeIndex + 1, totalQuestions - 1);
       setActiveIndex(nextIdx);
       const nextTerr = dimension.questions[nextIdx]?.territoryName;
       if (nextTerr) {
-        setLiveStatus(`Unlocked ${nextTerr}. Fog cleared ${Math.round((nextAnsweredCount / totalQuestions) * 100)}%.`);
+        setLiveStatus(
+          `Unlocked ${nextTerr}. Fog cleared ${Math.round((nextAnsweredCount / totalQuestions) * 100)}%.`
+        );
       }
+    } else if (activeIndex < totalQuestions - 1) {
+      setActiveIndex(activeIndex + 1);
     } else {
-      setLiveStatus(`Updated answer for ${activeQuestion?.territoryName}.`);
+      setShowBlueprint(true);
     }
+  };
+
+  const handleSelectOption = (questionId: string, optionId: string) => {
+    const wasComplete = answeredCount >= totalQuestions;
+
+    if (isMulti) {
+      const current = answers[questionId] ?? [];
+      const exists = current.includes(optionId);
+      const updated = exists
+        ? current.filter((id) => id !== optionId)
+        : [...current, optionId];
+      const nextAnswers = { ...answers };
+      if (updated.length > 0) {
+        nextAnswers[questionId] = updated;
+      } else {
+        delete nextAnswers[questionId];
+      }
+      setAnswers(nextAnswers);
+      setLiveStatus(
+        `${updated.length} option${updated.length === 1 ? '' : 's'} selected for ${activeQuestion?.territoryName}.`
+      );
+      return;
+    }
+
+    const nextAnswers = { ...answers, [questionId]: [optionId] };
+    setAnswers(nextAnswers);
+    advanceFromCurrent(nextAnswers, wasComplete);
+  };
+
+  const handleContinueMulti = () => {
+    if (activeSelectedIds.length === 0) return;
+    advanceFromCurrent(answers, answeredCount >= totalQuestions && activeIndex < totalQuestions - 1);
   };
 
   const handleAdjustAnswers = () => {
@@ -399,30 +439,65 @@ export const CampaignView: React.FC<CampaignViewProps> = ({
               </p>
 
               <div
-                role="radiogroup"
+                role={isMulti ? 'group' : 'radiogroup'}
                 aria-label={activeQuestion.question}
                 style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
               >
+                {isMulti && (
+                  <div
+                    style={{
+                      fontSize: 11,
+                      color: theme.accentSecondary,
+                      letterSpacing: '0.06em',
+                      marginBottom: 2,
+                      fontWeight: 600,
+                    }}
+                  >
+                    Select one or more that fit you
+                  </div>
+                )}
+
                 {activeQuestion.options.map((opt) => {
-                  const isSelected = answers[activeQuestion.id] === opt.id;
+                  const isSelected = activeSelectedIds.includes(opt.id);
                   return (
                     <button
                       key={opt.id}
                       type="button"
-                      role="radio"
+                      role={isMulti ? 'checkbox' : 'radio'}
                       aria-checked={isSelected}
                       className={`option-btn ${isSelected ? 'selected' : ''}`}
                       onClick={() => handleSelectOption(activeQuestion.id, opt.id)}
                     >
-                      <span
-                        style={{
-                          fontSize: '0.9rem',
-                          fontWeight: 600,
-                          color: '#fbf8f1',
-                        }}
-                      >
-                        {opt.label}
-                      </span>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                        <span
+                          style={{
+                            fontSize: '0.9rem',
+                            fontWeight: 600,
+                            color: '#fbf8f1',
+                          }}
+                        >
+                          {opt.label}
+                        </span>
+                        {isMulti && (
+                          <span
+                            aria-hidden="true"
+                            style={{
+                              width: 18,
+                              height: 18,
+                              borderRadius: 5,
+                              border: `1.5px solid ${isSelected ? theme.accent : 'rgba(255,255,255,0.28)'}`,
+                              background: isSelected ? theme.accent : 'transparent',
+                              color: '#090d14',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              flexShrink: 0,
+                            }}
+                          >
+                            {isSelected && <Check size={12} strokeWidth={3} />}
+                          </span>
+                        )}
+                      </div>
                       <span
                         style={{
                           fontSize: '0.77rem',
@@ -435,6 +510,38 @@ export const CampaignView: React.FC<CampaignViewProps> = ({
                     </button>
                   );
                 })}
+
+                {isMulti && (
+                  <button
+                    type="button"
+                    disabled={activeSelectedIds.length === 0}
+                    onClick={handleContinueMulti}
+                    style={{
+                      marginTop: 6,
+                      width: '100%',
+                      padding: '11px 14px',
+                      borderRadius: 11,
+                      background:
+                        activeSelectedIds.length > 0 ? theme.accent : 'rgba(255,255,255,0.08)',
+                      color: activeSelectedIds.length > 0 ? '#090d14' : 'rgba(255,255,255,0.42)',
+                      fontWeight: 700,
+                      fontSize: '0.86rem',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 7,
+                      cursor: activeSelectedIds.length > 0 ? 'pointer' : 'not-allowed',
+                      transition: 'all 0.2s ease',
+                    }}
+                  >
+                    <span>
+                      {activeIndex === totalQuestions - 1
+                        ? 'Reveal Expedition Blueprint'
+                        : 'Continue to Next Territory'}
+                    </span>
+                    <ArrowRight size={15} />
+                  </button>
+                )}
               </div>
             </>
           )}
