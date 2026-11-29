@@ -31,6 +31,10 @@ interface CompoundingPanelProps {
   onExploreOthers: () => void;
 }
 
+const APPLE_SHORTCUT_NAME = 'Add FirstStep';
+const APPLE_SHORTCUT_ICLOUD_URL =
+  'https://www.icloud.com/shortcuts/6fab6e62c1434b9198bc7c31ba540472';
+
 function isAppleDevice(): boolean {
   if (typeof navigator === 'undefined') return false;
   const ua = navigator.userAgent || '';
@@ -238,31 +242,36 @@ export const CompoundingPanel: React.FC<CompoundingPanelProps> = ({
     }
   };
 
-  const handleCopyTasks = () => {
-    const text = [
-      `First Step Today (${blueprint.rightNowDuration}): ${blueprint.rightNowAction}`,
+  const buildTaskLines = () =>
+    [
+      `FirstStep Today (${blueprint.rightNowDuration}): ${blueprint.rightNowAction}`,
       `Daily Anchor (${blueprint.dailyMinutes}m/day): ${blueprint.singleDayHabit}`,
     ].join('\n');
 
-    // Trigger clipboard write synchronously inside the click gesture; open Apple Reminders only on Apple OS
+  const handleRunAppleShortcut = () => {
+    const text = buildTaskLines();
+    const url = `shortcuts://run-shortcut?name=${encodeURIComponent(
+      APPLE_SHORTCUT_NAME
+    )}&input=text&text=${encodeURIComponent(text)}`;
+    window.location.href = url;
+  };
+
+  const handleCopyTasks = () => {
+    const text = buildTaskLines();
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard
         .writeText(text)
         .then(() => {
           setTaskCopyStatus('copied');
-          window.setTimeout(() => setTaskCopyStatus('idle'), 2800);
+          window.setTimeout(() => setTaskCopyStatus('idle'), 2400);
         })
         .catch(() => {
           setTaskCopyStatus('error');
-          window.setTimeout(() => setTaskCopyStatus('idle'), 2800);
+          window.setTimeout(() => setTaskCopyStatus('idle'), 2400);
         });
     } else {
       setTaskCopyStatus('error');
-      window.setTimeout(() => setTaskCopyStatus('idle'), 2800);
-    }
-
-    if (apple) {
-      window.location.href = 'x-apple-reminderkit://';
+      window.setTimeout(() => setTaskCopyStatus('idle'), 2400);
     }
   };
 
@@ -560,45 +569,64 @@ export const CompoundingPanel: React.FC<CompoundingPanelProps> = ({
         </div>
 
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            onClick={handleCopyTasks}
-            style={{
-              flex: '1 1 170px',
-              padding: '9px 10px',
-              borderRadius: 9,
-              background: `${theme.accent}24`,
-              border: `1px solid ${theme.accent}66`,
-              color: '#fff',
-              fontSize: '0.79rem',
-              fontWeight: 600,
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 6,
-            }}
-          >
-            {taskCopyStatus === 'copied' ? (
-              <Check size={14} color="#34d399" />
-            ) : (
-              <BellRing size={14} />
-            )}
-            {taskCopyStatus === 'copied'
-              ? apple
-                ? 'Copied · Paste in Reminders'
-                : 'Tasks Copied!'
-              : taskCopyStatus === 'error'
-              ? 'Clipboard Unavailable'
-              : apple
-              ? 'Copy & Open Reminders'
-              : 'Copy Quick + Daily Tasks'}
-          </button>
+          {apple ? (
+            <button
+              type="button"
+              onClick={handleRunAppleShortcut}
+              style={{
+                flex: '1 1 175px',
+                padding: '9px 10px',
+                borderRadius: 9,
+                background: `${theme.accent}24`,
+                border: `1px solid ${theme.accent}66`,
+                color: '#fff',
+                fontSize: '0.79rem',
+                fontWeight: 600,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 6,
+              }}
+            >
+              <BellRing size={14} /> Add to Apple Reminders
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleCopyTasks}
+              style={{
+                flex: '1 1 175px',
+                padding: '9px 10px',
+                borderRadius: 9,
+                background: `${theme.accent}24`,
+                border: `1px solid ${theme.accent}66`,
+                color: '#fff',
+                fontSize: '0.79rem',
+                fontWeight: 600,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 6,
+              }}
+            >
+              {taskCopyStatus === 'copied' ? (
+                <Check size={14} color="#34d399" />
+              ) : (
+                <Copy size={14} />
+              )}
+              {taskCopyStatus === 'copied'
+                ? 'Tasks Copied!'
+                : taskCopyStatus === 'error'
+                ? 'Clipboard Unavailable'
+                : 'Copy Quick + Daily Tasks'}
+            </button>
+          )}
 
           <button
             type="button"
             onClick={() => downloadTasksVtodoIcs(blueprint)}
             style={{
-              flex: '1 1 150px',
+              flex: '1 1 140px',
               padding: '9px 10px',
               borderRadius: 9,
               background: 'rgba(255,255,255,0.08)',
@@ -615,6 +643,53 @@ export const CompoundingPanel: React.FC<CompoundingPanelProps> = ({
             <CalendarPlus size={14} /> Tasks (.ics)
           </button>
         </div>
+
+        {apple && (
+          <div
+            style={{
+              marginTop: 8,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 8,
+              fontSize: '0.74rem',
+              color: 'rgba(235, 230, 220, 0.72)',
+            }}
+          >
+            <span>
+              First time?{' '}
+              <a
+                href={APPLE_SHORTCUT_ICLOUD_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{
+                  color: theme.accentSecondary,
+                  textDecoration: 'underline',
+                  fontWeight: 600,
+                }}
+              >
+                Install 1-tap Apple Shortcut ↗
+              </a>
+            </span>
+
+            <button
+              type="button"
+              onClick={handleCopyTasks}
+              style={{
+                fontSize: '0.74rem',
+                color: taskCopyStatus === 'copied' ? '#34d399' : 'rgba(235, 230, 220, 0.78)',
+                textDecoration: 'underline',
+              }}
+            >
+              {taskCopyStatus === 'copied'
+                ? 'Copied!'
+                : taskCopyStatus === 'error'
+                ? 'Copy failed'
+                : 'Or copy tasks'}
+            </button>
+          </div>
+        )}
       </div>
 
       {/* SINGLE DAY HABIT & COURAGE REFRAME */}
