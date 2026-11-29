@@ -20,11 +20,21 @@ import { ExpeditionBlueprint } from '../types/campaign';
 interface CompoundingPanelProps {
   blueprint: ExpeditionBlueprint;
   pledged: boolean;
-  onTogglePledge: () => void;
+  timerSecondsLeft: number;
+  timerRunning: boolean;
+  onToggleTimer: () => void;
+  onCompleteDay1: () => void;
+  onUndoDay1: () => void;
   onClose: () => void;
   onAdjustAnswers: () => void;
   onResetProgress: () => void;
   onExploreOthers: () => void;
+}
+
+function isAppleDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  return /Mac|iPhone|iPad|iPod/i.test(ua);
 }
 
 function buildMarkdownSummary(bp: ExpeditionBlueprint): string {
@@ -35,7 +45,11 @@ function buildMarkdownSummary(bp: ExpeditionBlueprint): string {
     `## Do This Right Now (${bp.rightNowDuration})`,
     bp.rightNowAction,
     ...(bp.secondaryActions.length > 0
-      ? ['', '### Bonus Micro-Step', ...bp.secondaryActions.map((a) => `- ${a}`)]
+      ? [
+          '',
+          `### Bonus Micro-${bp.secondaryActions.length === 1 ? 'Step' : 'Steps'}`,
+          ...bp.secondaryActions.map((a) => `- ${a}`),
+        ]
       : []),
     '',
     `## Daily Anchor (${bp.dailyMinutes} min / day)`,
@@ -56,12 +70,47 @@ function buildMarkdownSummary(bp: ExpeditionBlueprint): string {
 }
 
 function escIcs(s: string): string {
-  return s.replace(/[\r\n]+/g, ' ').replace(/[,;]/g, '\\$&');
+  return s
+    .replace(/\\/g, '\\\\')
+    .replace(/[\r\n]+/g, '\\n')
+    .replace(/([,;])/g, '\\$1');
 }
 
-function fmtIcsDate(d: Date): string {
+function fmtIcsLocal(d: Date): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}T${pad(d.getHours())}${pad(d.getMinutes())}00`;
+}
+
+function fmtIcsUtc(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}T${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}Z`;
+}
+
+/** RFC 5545 §3.1: fold lines longer than 75 UTF-8 octets with CRLF + single space */
+function foldIcsLine(line: string): string {
+  const encoder = new TextEncoder();
+  if (encoder.encode(line).length <= 75) return line;
+  const out: string[] = [];
+  let current = '';
+  let currentBytes = 0;
+  for (const ch of line) {
+    const b = encoder.encode(ch).length;
+    const limit = out.length === 0 ? 75 : 74;
+    if (currentBytes + b > limit) {
+      out.push(current);
+      current = ch;
+      currentBytes = b;
+    } else {
+      current += ch;
+      currentBytes += b;
+    }
+  }
+  if (current) out.push(current);
+  return out.join('\r\n ');
+}
+
+function buildIcsDocument(lines: string[]): string {
+  return lines.map(foldIcsLine).join('\r\n') + '\r\n';
 }
 
 function triggerFileDownload(content: string, filename: string, mime: string) {
@@ -76,31 +125,32 @@ function triggerFileDownload(content: string, filename: string, mime: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-/** Downloads an RFC 5545 VTODO .ics containing BOTH today's 5-min quick action and the recurring daily habit (for Apple Reminders on macOS & standard todo apps). */
-function downloadAppleRemindersIcs(bp: ExpeditionBlueprint) {
+/** RFC 5545 VTODO .ics containing both today's quick action and the 30-day recurring daily anchor */
+function downloadTasksVtodoIcs(bp: ExpeditionBlueprint) {
   const now = new Date();
   const dueToday = new Date(now.getTime() + 60 * 60000);
   const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9, 0, 0);
-  const stamp = fmtIcsDate(now);
+  const stampUtc = fmtIcsUtc(now);
+  const ts = now.getTime();
 
-  const ics = [
+  const ics = buildIcsDocument([
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//FirstStep//Apple Reminders Bridge//EN',
+    'PRODID:-//FirstStep//Tasks Export//EN',
     'BEGIN:VTODO',
-    `UID:firststep-now-${bp.dimension.id}-${now.getTime()}@firststep.kantarcise.com`,
-    `DTSTAMP:${stamp}`,
-    `DUE:${fmtIcsDate(dueToday)}`,
+    `UID:fs-now-${ts}@firststep.kantarcise.com`,
+    `DTSTAMP:${stampUtc}`,
+    `DUE:${fmtIcsLocal(dueToday)}`,
     `SUMMARY:FirstStep (${bp.rightNowDuration}): ${escIcs(bp.dimension.title)}`,
     `DESCRIPTION:${escIcs(bp.rightNowAction)}`,
     'PRIORITY:1',
     'STATUS:NEEDS-ACTION',
     'END:VTODO',
     'BEGIN:VTODO',
-    `UID:firststep-daily-${bp.dimension.id}-${now.getTime()}@firststep.kantarcise.com`,
-    `DTSTAMP:${stamp}`,
-    `DTSTART:${fmtIcsDate(tomorrow)}`,
-    `DUE:${fmtIcsDate(tomorrow)}`,
+    `UID:fs-daily-${ts}@firststep.kantarcise.com`,
+    `DTSTAMP:${stampUtc}`,
+    `DTSTART:${fmtIcsLocal(tomorrow)}`,
+    `DUE:${fmtIcsLocal(tomorrow)}`,
     'RRULE:FREQ=DAILY;COUNT=30',
     `SUMMARY:Daily Anchor (${bp.dailyMinutes}m): ${escIcs(bp.dimension.title)}`,
     `DESCRIPTION:${escIcs(bp.singleDayHabit)}`,
@@ -108,33 +158,36 @@ function downloadAppleRemindersIcs(bp: ExpeditionBlueprint) {
     'STATUS:NEEDS-ACTION',
     'END:VTODO',
     'END:VCALENDAR',
-  ].join('\r\n');
+  ]);
 
   triggerFileDownload(
     ics,
-    `firststep-reminders-${bp.dimension.id}.ics`,
+    `firststep-tasks-${bp.dimension.id}.ics`,
     'text/calendar;charset=utf-8'
   );
 }
 
+/** RFC 5545 VEVENT .ics for Apple Calendar, Google Calendar, Outlook */
 function downloadDailyHabitCalendarIcs(bp: ExpeditionBlueprint) {
   const now = new Date();
   const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9, 0, 0);
   const end = new Date(start.getTime() + bp.dailyMinutes * 60000);
 
-  const ics = [
+  const ics = buildIcsDocument([
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
     'PRODID:-//FirstStep//Daily Anchor//EN',
     'BEGIN:VEVENT',
-    `DTSTART:${fmtIcsDate(start)}`,
-    `DTEND:${fmtIcsDate(end)}`,
+    `UID:fs-cal-${now.getTime()}@firststep.kantarcise.com`,
+    `DTSTAMP:${fmtIcsUtc(now)}`,
+    `DTSTART:${fmtIcsLocal(start)}`,
+    `DTEND:${fmtIcsLocal(end)}`,
     'RRULE:FREQ=DAILY;COUNT=30',
     `SUMMARY:FirstStep: ${escIcs(bp.dimension.title)} (${bp.dailyMinutes}m)`,
-    `DESCRIPTION:${escIcs(bp.singleDayHabit)} — First step: ${escIcs(bp.rightNowAction)}`,
+    `DESCRIPTION:${escIcs(bp.singleDayHabit)} -- First step: ${escIcs(bp.rightNowAction)}`,
     'END:VEVENT',
     'END:VCALENDAR',
-  ].join('\r\n');
+  ]);
 
   triggerFileDownload(
     ics,
@@ -146,7 +199,11 @@ function downloadDailyHabitCalendarIcs(bp: ExpeditionBlueprint) {
 export const CompoundingPanel: React.FC<CompoundingPanelProps> = ({
   blueprint,
   pledged,
-  onTogglePledge,
+  timerSecondsLeft,
+  timerRunning,
+  onToggleTimer,
+  onCompleteDay1,
+  onUndoDay1,
   onClose,
   onAdjustAnswers,
   onResetProgress,
@@ -155,11 +212,8 @@ export const CompoundingPanel: React.FC<CompoundingPanelProps> = ({
   const { dimension } = blueprint;
   const { theme } = dimension;
   const [copied, setCopied] = useState(false);
-  const [remindersCopied, setRemindersCopied] = useState(false);
-
-  // Built-in 5-minute live brave timer so the user never wonders "where do I go from here?"
-  const [secondsLeft, setSecondsLeft] = useState(300);
-  const [timerRunning, setTimerRunning] = useState(false);
+  const [taskCopyStatus, setTaskCopyStatus] = useState<'idle' | 'copied' | 'error'>('idle');
+  const apple = isAppleDevice();
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -171,23 +225,8 @@ export const CompoundingPanel: React.FC<CompoundingPanelProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
-  useEffect(() => {
-    if (!timerRunning) return;
-    const id = window.setInterval(() => {
-      setSecondsLeft((prev) => {
-        if (prev <= 1) {
-          setTimerRunning(false);
-          if (!pledged) onTogglePledge();
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [timerRunning, pledged, onTogglePledge]);
-
-  const mins = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
-  const secs = String(secondsLeft % 60).padStart(2, '0');
+  const mins = String(Math.floor(timerSecondsLeft / 60)).padStart(2, '0');
+  const secs = String(timerSecondsLeft % 60).padStart(2, '0');
 
   const handleCopyMarkdown = async () => {
     try {
@@ -199,22 +238,32 @@ export const CompoundingPanel: React.FC<CompoundingPanelProps> = ({
     }
   };
 
-  const handleCopyAndOpenReminders = async () => {
+  const handleCopyTasks = () => {
     const text = [
       `First Step Today (${blueprint.rightNowDuration}): ${blueprint.rightNowAction}`,
       `Daily Anchor (${blueprint.dailyMinutes}m/day): ${blueprint.singleDayHabit}`,
     ].join('\n');
 
-    try {
-      await navigator.clipboard.writeText(text);
-      setRemindersCopied(true);
-      window.setTimeout(() => setRemindersCopied(false), 2800);
-    } catch {
-      // Clipboard blocked
+    // Trigger clipboard write synchronously inside the click gesture; open Apple Reminders only on Apple OS
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard
+        .writeText(text)
+        .then(() => {
+          setTaskCopyStatus('copied');
+          window.setTimeout(() => setTaskCopyStatus('idle'), 2800);
+        })
+        .catch(() => {
+          setTaskCopyStatus('error');
+          window.setTimeout(() => setTaskCopyStatus('idle'), 2800);
+        });
+    } else {
+      setTaskCopyStatus('error');
+      window.setTimeout(() => setTaskCopyStatus('idle'), 2800);
     }
 
-    // Attempt to open Apple Reminders directly on macOS / iOS
-    window.location.href = 'x-apple-reminderkit://';
+    if (apple) {
+      window.location.href = 'x-apple-reminderkit://';
+    }
   };
 
   // SVG Compounding Chart geometry
@@ -338,11 +387,15 @@ export const CompoundingPanel: React.FC<CompoundingPanelProps> = ({
             }}
           >
             <Flame size={14} />{' '}
-            {pledged ? 'DAY 1 COMPLETE · MOMENTUM STARTED' : `DO THIS RIGHT NOW (${blueprint.rightNowDuration})`}
+            {pledged
+              ? 'DAY 1 COMPLETE · MOMENTUM STARTED'
+              : `DO THIS RIGHT NOW (${blueprint.rightNowDuration})`}
           </span>
 
           {!pledged && (
             <span
+              role="timer"
+              aria-label={`Five minute focus timer, ${mins} minutes and ${secs} seconds remaining`}
               style={{
                 fontVariantNumeric: 'tabular-nums',
                 fontSize: '0.84rem',
@@ -368,25 +421,36 @@ export const CompoundingPanel: React.FC<CompoundingPanelProps> = ({
         </p>
 
         {blueprint.secondaryActions.length > 0 && (
-          <p
+          <div
             style={{
-              fontSize: '0.8rem',
-              lineHeight: 1.45,
-              color: 'rgba(235, 230, 220, 0.78)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 5,
               marginBottom: 12,
               paddingLeft: 10,
               borderLeft: `2px solid ${theme.accent}66`,
             }}
           >
-            <strong>Optional next:</strong> {blueprint.secondaryActions[0]}
-          </p>
+            {blueprint.secondaryActions.map((act, idx) => (
+              <p
+                key={idx}
+                style={{
+                  fontSize: '0.8rem',
+                  lineHeight: 1.44,
+                  color: 'rgba(235, 230, 220, 0.8)',
+                }}
+              >
+                <strong>Also helpful:</strong> {act}
+              </p>
+            ))}
+          </div>
         )}
 
         {!pledged ? (
           <div style={{ display: 'flex', gap: 8 }}>
             <button
               type="button"
-              onClick={() => setTimerRunning((r) => !r)}
+              onClick={onToggleTimer}
               style={{
                 flex: 1,
                 padding: '10px 12px',
@@ -404,7 +468,7 @@ export const CompoundingPanel: React.FC<CompoundingPanelProps> = ({
               {timerRunning ? <Pause size={15} /> : <Play size={15} />}
               {timerRunning
                 ? `Pause (${mins}:${secs})`
-                : secondsLeft < 300
+                : timerSecondsLeft < 300 && timerSecondsLeft > 0
                 ? `Resume (${mins}:${secs})`
                 : 'Start 5:00 Timer'}
             </button>
@@ -412,10 +476,7 @@ export const CompoundingPanel: React.FC<CompoundingPanelProps> = ({
             <button
               type="button"
               aria-pressed={pledged}
-              onClick={() => {
-                setTimerRunning(false);
-                onTogglePledge();
-              }}
+              onClick={onCompleteDay1}
               style={{
                 padding: '10px 13px',
                 borderRadius: 10,
@@ -448,17 +509,21 @@ export const CompoundingPanel: React.FC<CompoundingPanelProps> = ({
               Where to go from here:
             </div>
             <div>
-              1. Send tomorrow’s {blueprint.dailyMinutes}-min anchor to <strong>Apple Reminders</strong> or <strong>Calendar</strong> below.
+              1. Send tomorrow’s {blueprint.dailyMinutes}-min anchor to{' '}
+              <strong>{apple ? 'Apple Reminders' : 'your task app'}</strong> or{' '}
+              <strong>Calendar</strong> below.
             </div>
             <div>2. Stop here for today—don’t burn out on Day 1.</div>
             <button
               type="button"
-              onClick={onTogglePledge}
+              onClick={onUndoDay1}
               style={{
-                marginTop: 7,
+                marginTop: 8,
+                padding: '4px 8px',
+                borderRadius: 6,
+                background: 'rgba(255,255,255,0.08)',
                 fontSize: '0.75rem',
-                color: 'rgba(236, 253, 245, 0.75)',
-                textDecoration: 'underline',
+                color: 'rgba(236, 253, 245, 0.88)',
               }}
             >
               Undo Day 1 check-off
@@ -467,7 +532,7 @@ export const CompoundingPanel: React.FC<CompoundingPanelProps> = ({
         )}
       </div>
 
-      {/* APPLE REMINDERS & CALENDAR BRIDGE */}
+      {/* REMINDERS & TASKS BRIDGE */}
       <div
         className="no-print"
         style={{
@@ -497,7 +562,7 @@ export const CompoundingPanel: React.FC<CompoundingPanelProps> = ({
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button
             type="button"
-            onClick={() => downloadAppleRemindersIcs(blueprint)}
+            onClick={handleCopyTasks}
             style={{
               flex: '1 1 170px',
               padding: '9px 10px',
@@ -513,14 +578,27 @@ export const CompoundingPanel: React.FC<CompoundingPanelProps> = ({
               gap: 6,
             }}
           >
-            <BellRing size={14} /> Apple Reminders (.ics)
+            {taskCopyStatus === 'copied' ? (
+              <Check size={14} color="#34d399" />
+            ) : (
+              <BellRing size={14} />
+            )}
+            {taskCopyStatus === 'copied'
+              ? apple
+                ? 'Copied · Paste in Reminders'
+                : 'Tasks Copied!'
+              : taskCopyStatus === 'error'
+              ? 'Clipboard Unavailable'
+              : apple
+              ? 'Copy & Open Reminders'
+              : 'Copy Quick + Daily Tasks'}
           </button>
 
           <button
             type="button"
-            onClick={handleCopyAndOpenReminders}
+            onClick={() => downloadTasksVtodoIcs(blueprint)}
             style={{
-              flex: '1 1 170px',
+              flex: '1 1 150px',
               padding: '9px 10px',
               borderRadius: 9,
               background: 'rgba(255,255,255,0.08)',
@@ -534,8 +612,7 @@ export const CompoundingPanel: React.FC<CompoundingPanelProps> = ({
               gap: 6,
             }}
           >
-            {remindersCopied ? <Check size={14} color="#34d399" /> : <Copy size={14} />}
-            {remindersCopied ? 'Copied · Opening Reminders' : 'Copy & Open Reminders'}
+            <CalendarPlus size={14} /> Tasks (.ics)
           </button>
         </div>
       </div>

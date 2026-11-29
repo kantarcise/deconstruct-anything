@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -26,6 +26,8 @@ interface CampaignViewProps {
   onBack: () => void;
 }
 
+const DEFAULT_TIMER_SECONDS = 300;
+
 export const CampaignView: React.FC<CampaignViewProps> = ({
   dimension,
   onBack,
@@ -36,19 +38,81 @@ export const CampaignView: React.FC<CampaignViewProps> = ({
 
   const initial = useMemo(() => loadCampaignProgress(dimension), [dimension]);
   const totalQuestions = dimension.questions.length;
+  const initialAnsweredCount = dimension.questions.filter(
+    (q) => (initial.answers[q.id]?.length ?? 0) > 0
+  ).length;
 
   const [answers, setAnswers] = useState<Record<string, string[]>>(initial.answers);
   const [activeIndex, setActiveIndex] = useState<number>(
     Math.min(initial.activeIndex, totalQuestions - 1)
   );
+  const [highestUnlocked, setHighestUnlocked] = useState<number>(
+    Math.min(totalQuestions + 1, initialAnsweredCount + 1)
+  );
   const [pledged, setPledged] = useState<boolean>(initial.pledged);
   const [showBlueprint, setShowBlueprint] = useState<boolean>(
-    Object.keys(initial.answers).length >= totalQuestions
+    initialAnsweredCount >= totalQuestions
   );
   const [hudCollapsed, setHudCollapsed] = useState<boolean>(false);
   const [soundOn, setSoundOn] = useState<boolean>(false);
   const [webglUnavailable, setWebglUnavailable] = useState<boolean>(false);
   const [liveStatus, setLiveStatus] = useState<string>('');
+
+  // Draft selections for multi-select questions so toggling checkboxes never prematurely
+  // triggers summit reveal or re-locks territories before the user clicks Continue
+  const activeQuestion = dimension.questions[activeIndex];
+  const isMulti = activeQuestion ? isMultiSelectQuestion(activeQuestion) : false;
+  const [draftSelections, setDraftSelections] = useState<string[]>(
+    activeQuestion ? (initial.answers[activeQuestion.id] ?? []) : []
+  );
+
+  useEffect(() => {
+    if (!activeQuestion) return;
+    setDraftSelections(answers[activeQuestion.id] ?? []);
+  }, [activeQuestion, answers]);
+
+  // Lifted wall-clock 5-minute timer (survives drawer close & tab switching, StrictMode-safe)
+  const [timerSecondsLeft, setTimerSecondsLeft] = useState<number>(DEFAULT_TIMER_SECONDS);
+  const [timerEndMs, setTimerEndMs] = useState<number | null>(null);
+  const timerRunning = timerEndMs !== null;
+
+  useEffect(() => {
+    if (timerEndMs === null) return;
+    const tick = () => {
+      const remaining = Math.max(0, Math.ceil((timerEndMs - Date.now()) / 1000));
+      setTimerSecondsLeft(remaining);
+      if (remaining === 0) {
+        setTimerEndMs(null);
+        setPledged(true);
+      }
+    };
+    tick();
+    const id = window.setInterval(tick, 500);
+    return () => window.clearInterval(id);
+  }, [timerEndMs]);
+
+  const handleToggleTimer = useCallback(() => {
+    if (timerEndMs !== null) {
+      const remaining = Math.max(0, Math.ceil((timerEndMs - Date.now()) / 1000));
+      setTimerSecondsLeft(remaining);
+      setTimerEndMs(null);
+    } else {
+      const base = timerSecondsLeft > 0 ? timerSecondsLeft : DEFAULT_TIMER_SECONDS;
+      setTimerSecondsLeft(base);
+      setTimerEndMs(Date.now() + base * 1000);
+    }
+  }, [timerEndMs, timerSecondsLeft]);
+
+  const handleCompleteDay1 = useCallback(() => {
+    setTimerEndMs(null);
+    setPledged(true);
+  }, []);
+
+  const handleUndoDay1 = useCallback(() => {
+    setTimerEndMs(null);
+    setPledged(false);
+    setTimerSecondsLeft(DEFAULT_TIMER_SECONDS);
+  }, []);
 
   // Optional synthesized Web Audio ambience (muted by default)
   useEffect(() => {
@@ -65,14 +129,16 @@ export const CampaignView: React.FC<CampaignViewProps> = ({
     (q) => (answers[q.id]?.length ?? 0) > 0
   ).length;
   const allCompleted = answeredCount >= totalQuestions;
-  const unlockedCount = Math.min(totalQuestions + 1, answeredCount + 1);
+  const unlockedCount = Math.max(
+    highestUnlocked,
+    Math.min(totalQuestions + 1, answeredCount + 1)
+  );
 
   const blueprint = useMemo(
     () => synthesizeExpedition(dimension, answers),
     [dimension, answers]
   );
 
-  // Persist campaign state safely to localStorage
   useEffect(() => {
     saveCampaignProgress(dimension.id, { answers, activeIndex, pledged });
   }, [dimension.id, answers, activeIndex, pledged]);
@@ -104,33 +170,46 @@ export const CampaignView: React.FC<CampaignViewProps> = ({
     };
   }, [dimension]);
 
-  // Sync progress, Fog of War & marching scout to Three.js scene
   useEffect(() => {
     sceneRef.current?.setProgress(unlockedCount, activeIndex, allCompleted);
   }, [unlockedCount, activeIndex, allCompleted]);
 
-  const activeQuestion = dimension.questions[activeIndex];
-  const isMulti = activeQuestion ? isMultiSelectQuestion(activeQuestion) : false;
-  const activeSelectedIds = activeQuestion ? (answers[activeQuestion.id] ?? []) : [];
+  const activeSelectedIds = isMulti
+    ? draftSelections
+    : activeQuestion
+    ? (answers[activeQuestion.id] ?? [])
+    : [];
   const { theme } = dimension;
 
-  const advanceFromCurrent = (nextAnswers: Record<string, string[]>, wasComplete: boolean) => {
+  const commitAndAdvance = (nextAnswers: Record<string, string[]>, wasAlreadyComplete: boolean) => {
+    setAnswers(nextAnswers);
     const nextAnsweredCount = dimension.questions.filter(
       (q) => (nextAnswers[q.id]?.length ?? 0) > 0
     ).length;
+    setHighestUnlocked((prev) =>
+      Math.max(prev, Math.min(totalQuestions + 1, nextAnsweredCount + 1))
+    );
     const nowComplete = nextAnsweredCount >= totalQuestions;
 
-    if (!wasComplete && nowComplete) {
+    if (!wasAlreadyComplete && nowComplete) {
       setShowBlueprint(true);
       soundRef.current?.playUnlockChime(true);
       setLiveStatus(`Fog of war cleared. ${dimension.summitName} blueprint unlocked.`);
     } else if (!nowComplete) {
       soundRef.current?.playUnlockChime(false);
-      const nextUnanswered = dimension.questions.findIndex(
+      // Advance forward to the next unanswered territory (or next index if editing)
+      const nextAfterCurrent = dimension.questions.findIndex(
+        (q, i) => i > activeIndex && (nextAnswers[q.id]?.length ?? 0) === 0
+      );
+      const firstUnanswered = dimension.questions.findIndex(
         (q) => (nextAnswers[q.id]?.length ?? 0) === 0
       );
       const nextIdx =
-        nextUnanswered !== -1 ? nextUnanswered : Math.min(activeIndex + 1, totalQuestions - 1);
+        nextAfterCurrent !== -1
+          ? nextAfterCurrent
+          : firstUnanswered !== -1
+          ? firstUnanswered
+          : Math.min(activeIndex + 1, totalQuestions - 1);
       setActiveIndex(nextIdx);
       const nextTerr = dimension.questions[nextIdx]?.territoryName;
       if (nextTerr) {
@@ -139,42 +218,31 @@ export const CampaignView: React.FC<CampaignViewProps> = ({
         );
       }
     } else if (activeIndex < totalQuestions - 1) {
-      setActiveIndex(activeIndex + 1);
+      const nextIdx = activeIndex + 1;
+      setActiveIndex(nextIdx);
+      setLiveStatus(`Updated ${activeQuestion?.territoryName}. Moved to ${dimension.questions[nextIdx]?.territoryName}.`);
     } else {
       setShowBlueprint(true);
+      setLiveStatus(`Updated ${activeQuestion?.territoryName}. Blueprint ready.`);
     }
   };
 
   const handleSelectOption = (questionId: string, optionId: string) => {
-    const wasComplete = answeredCount >= totalQuestions;
-
     if (isMulti) {
-      const current = answers[questionId] ?? [];
-      const exists = current.includes(optionId);
-      const updated = exists
-        ? current.filter((id) => id !== optionId)
-        : [...current, optionId];
-      const nextAnswers = { ...answers };
-      if (updated.length > 0) {
-        nextAnswers[questionId] = updated;
-      } else {
-        delete nextAnswers[questionId];
-      }
-      setAnswers(nextAnswers);
-      setLiveStatus(
-        `${updated.length} option${updated.length === 1 ? '' : 's'} selected for ${activeQuestion?.territoryName}.`
+      setDraftSelections((prev) =>
+        prev.includes(optionId) ? prev.filter((id) => id !== optionId) : [...prev, optionId]
       );
       return;
     }
 
     const nextAnswers = { ...answers, [questionId]: [optionId] };
-    setAnswers(nextAnswers);
-    advanceFromCurrent(nextAnswers, wasComplete);
+    commitAndAdvance(nextAnswers, allCompleted);
   };
 
   const handleContinueMulti = () => {
-    if (activeSelectedIds.length === 0) return;
-    advanceFromCurrent(answers, answeredCount >= totalQuestions && activeIndex < totalQuestions - 1);
+    if (!activeQuestion || draftSelections.length === 0) return;
+    const nextAnswers = { ...answers, [activeQuestion.id]: draftSelections };
+    commitAndAdvance(nextAnswers, allCompleted);
   };
 
   const handleAdjustAnswers = () => {
@@ -185,7 +253,11 @@ export const CampaignView: React.FC<CampaignViewProps> = ({
 
   const handleReset = () => {
     setAnswers({});
+    setDraftSelections([]);
+    setHighestUnlocked(1);
     setPledged(false);
+    setTimerEndMs(null);
+    setTimerSecondsLeft(DEFAULT_TIMER_SECONDS);
     setActiveIndex(0);
     setShowBlueprint(false);
     setHudCollapsed(false);
@@ -227,7 +299,6 @@ export const CampaignView: React.FC<CampaignViewProps> = ({
         } as React.CSSProperties
       }
     >
-      {/* Screen-reader live status updates */}
       <div className="sr-only" aria-live="polite">
         {liveStatus}
       </div>
@@ -358,7 +429,7 @@ export const CampaignView: React.FC<CampaignViewProps> = ({
           {/* Compact mobile horizontal territory stepper */}
           <div className="mobile-territory-bar" role="tablist" aria-label="Territories">
             {dimension.questions.map((q, idx) => {
-              const isCompleted = Boolean(answers[q.id]);
+              const isCompleted = (answers[q.id]?.length ?? 0) > 0;
               const isLocked = idx >= unlockedCount;
               const isActive = idx === activeIndex;
               return (
@@ -468,7 +539,14 @@ export const CampaignView: React.FC<CampaignViewProps> = ({
                       className={`option-btn ${isSelected ? 'selected' : ''}`}
                       onClick={() => handleSelectOption(activeQuestion.id, opt.id)}
                     >
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                        }}
+                      >
                         <span
                           style={{
                             fontSize: '0.9rem',
@@ -552,7 +630,7 @@ export const CampaignView: React.FC<CampaignViewProps> = ({
       {!showBlueprint && (
         <nav className="territory-strip no-print" aria-label="Campaign territories">
           {dimension.questions.map((q, idx) => {
-            const isCompleted = Boolean(answers[q.id]);
+            const isCompleted = (answers[q.id]?.length ?? 0) > 0;
             const isLocked = idx >= unlockedCount;
             const isActive = idx === activeIndex;
             return (
@@ -644,7 +722,11 @@ export const CampaignView: React.FC<CampaignViewProps> = ({
         <CompoundingPanel
           blueprint={blueprint}
           pledged={pledged}
-          onTogglePledge={() => setPledged((v) => !v)}
+          timerSecondsLeft={timerSecondsLeft}
+          timerRunning={timerRunning}
+          onToggleTimer={handleToggleTimer}
+          onCompleteDay1={handleCompleteDay1}
+          onUndoDay1={handleUndoDay1}
           onClose={() => setShowBlueprint(false)}
           onAdjustAnswers={handleAdjustAnswers}
           onResetProgress={handleReset}

@@ -39,22 +39,26 @@ export function synthesizeExpedition(
 
   for (const q of dimension.questions) {
     const selectedIds = answers[q.id] ?? [];
+    // Preserve user click order rather than static option order
     const selectedOpts =
       selectedIds.length > 0
-        ? q.options.filter((o) => selectedIds.includes(o.id))
+        ? selectedIds
+            .map((id) => q.options.find((o) => o.id === id))
+            .filter((o): o is NonNullable<typeof o> => Boolean(o))
         : q.options[0]
         ? [q.options[0]]
         : [];
     if (selectedOpts.length === 0) continue;
 
-    // Average compounding factor across multi-selected options with a tiny synergy bonus
+    // Take strongest selected factor so adding a 2nd choice never lowers momentum;
+    // grant small synergy only when stacking leverage anchors
     const factors = selectedOpts
       .map((o) => o.compoundingFactor)
       .filter((f): f is number => typeof f === 'number');
     if (factors.length > 0) {
-      const avg = factors.reduce((a, b) => a + b, 0) / factors.length;
-      const synergy = factors.length > 1 ? 1.04 : 1.0;
-      compoundingProduct *= avg * synergy;
+      const strongest = Math.max(...factors);
+      const synergy = q.role === 'leverage-anchor' && factors.length > 1 ? 1.05 : 1.0;
+      compoundingProduct *= strongest * synergy;
     }
 
     for (const opt of selectedOpts) {
@@ -174,7 +178,7 @@ export function synthesizeExpedition(
     dimension,
     rightNowAction,
     secondaryActions,
-    rightNowDuration: dailyMinutes <= 15 ? '5–10 min' : '10–15 min',
+    rightNowDuration: dailyMinutes <= 15 ? '5 min' : '5–10 min',
     singleDayHabit,
     dailyMinutes,
     courageInsight,

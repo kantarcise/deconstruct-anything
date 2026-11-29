@@ -1,4 +1,4 @@
-import { CampaignDimension, DimensionId } from '../types/campaign';
+import { CampaignDimension, DimensionId, isMultiSelectQuestion } from '../types/campaign';
 
 export interface SavedCampaignState {
   answers: Record<string, string[]>;
@@ -73,7 +73,7 @@ export function loadCampaignProgress(dimension: CampaignDimension): SavedCampaig
     if (!chosenList || chosenList.length === 0) continue;
     const valid = chosenList.filter((id) => q.options.some((o) => o.id === id));
     if (valid.length > 0) {
-      validAnswers[q.id] = valid;
+      validAnswers[q.id] = isMultiSelectQuestion(q) ? valid : valid.slice(0, 1);
     }
   }
 

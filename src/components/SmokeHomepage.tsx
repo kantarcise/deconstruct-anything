@@ -61,7 +61,7 @@ export const SmokeHomepage: React.FC<SmokeHomepageProps> = ({
       <main className="smoke-content">
         <div className="brand-pill animate-fade-up">
           <Compass size={13} color={hoveredDim?.accent ?? '#fbbf24'} />
-          <span>BRAVEMAP · 8 DIMENSIONS OF MEANING</span>
+          <span>FIRSTSTEP · 8 DIMENSIONS OF MEANING</span>
         </div>
 
         <h1 className="hero-question animate-fade-up">
